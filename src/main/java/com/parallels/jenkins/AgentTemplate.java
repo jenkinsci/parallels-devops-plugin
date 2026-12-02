@@ -23,11 +23,23 @@ public class AgentTemplate extends AbstractDescribableImpl<AgentTemplate> implem
     private static final String DEFAULT_VM_USER = "";
     private static final int ONE_SHOT_EXECUTORS = 1;
 
+    /**
+     * Prefix used for generated VM names when {@link #vmNamePrefix} is left blank.
+     * Preserves the plugin's historical {@code jenkins-<label>-<timestamp>} naming.
+     */
+    private static final String DEFAULT_VM_NAME_PREFIX = "jenkins";
+
     private static final long serialVersionUID = 1L;
 
     private final String templateLabel;
     /** OS user account used to run commands on the VM via the execute API. */
     private String vmUser = DEFAULT_VM_USER;
+    /**
+     * Prefix for names of VMs generated from this template. When blank, the
+     * historical {@code jenkins} prefix is used. Lets VMs from different Jenkins
+     * controllers that share one Parallels DevOps host be told apart by name.
+     */
+    private String vmNamePrefix = "";
     /** Path to Java on the agent VM (default: {@code java}). */
     private String javaPath = "java";
     /** Extra JVM flags passed to the inbound agent remoting process. */
@@ -65,6 +77,7 @@ public class AgentTemplate extends AbstractDescribableImpl<AgentTemplate> implem
 
     public String getTemplateLabel() { return templateLabel; }
     public String getVmUser() { return vmUser; }
+    public String getVmNamePrefix() { return vmNamePrefix; }
     public String getJavaPath() { return javaPath; }
     public String getJvmOptions() { return jvmOptions; }
     public int getAgentConnectionTimeoutSec() { return agentConnectionTimeoutSec; }
@@ -93,6 +106,25 @@ public class AgentTemplate extends AbstractDescribableImpl<AgentTemplate> implem
     }
 
     /**
+     * Builds a unique name for a VM provisioned from this template.
+     *
+     * <p>The name is {@code <prefix>-<label>-<timestamp>}, where {@code prefix}
+     * is {@link #vmNamePrefix} when set and {@value #DEFAULT_VM_NAME_PREFIX}
+     * otherwise. The {@code System.currentTimeMillis()} suffix keeps the name
+     * unique, which the Parallels DevOps Service requires. Leaving the prefix
+     * unset reproduces the plugin's historical {@code jenkins-<label>-<timestamp>}
+     * naming exactly, so existing configurations are unaffected.
+     *
+     * @param label the Jenkins label this VM is being provisioned for.
+     * @return a unique generated VM name.
+     */
+    public String generateVmName(Label label) {
+        String prefix = (vmNamePrefix != null && !vmNamePrefix.isBlank())
+                ? vmNamePrefix.trim() : DEFAULT_VM_NAME_PREFIX;
+        return prefix + "-" + label + "-" + System.currentTimeMillis();
+    }
+
+    /**
      * XStream deserialization hook. Migrates old configs that stored
      * {@code baseVmName} directly on this class (before the
      * {@link ProvisioningConfig} refactor) into a {@link CloneProvisioningConfig}.
@@ -108,6 +140,9 @@ public class AgentTemplate extends AbstractDescribableImpl<AgentTemplate> implem
         }
         if (vmUser == null) {
             vmUser = DEFAULT_VM_USER;
+        }
+        if (vmNamePrefix == null) {
+            vmNamePrefix = "";
         }
         if (javaPath == null || javaPath.isBlank()) {
             javaPath = "java";
@@ -149,6 +184,11 @@ public class AgentTemplate extends AbstractDescribableImpl<AgentTemplate> implem
     @DataBoundSetter
     public void setVmUser(String vmUser) {
         this.vmUser = vmUser != null ? vmUser.trim() : DEFAULT_VM_USER;
+    }
+
+    @DataBoundSetter
+    public void setVmNamePrefix(String vmNamePrefix) {
+        this.vmNamePrefix = vmNamePrefix != null ? vmNamePrefix.trim() : "";
     }
 
     @DataBoundSetter

@@ -62,7 +62,7 @@ public final class CloneProvisioningConfig extends ProvisioningConfig {
         }
 
         CloneRequest cloneRequest = new CloneRequest(
-                "jenkins-" + label + "-" + System.currentTimeMillis(), null);
+                template.generateVmName(label), null);
         LOGGER.fine("[PrlDevops] Requesting clone of '" + sourceVmName + "' for label '" + label + "'");
         CloneResponse cloneResponse = apiClient.createVmFromClone(sourceVmName, cloneRequest);
         String vmId = cloneResponse.getId();
