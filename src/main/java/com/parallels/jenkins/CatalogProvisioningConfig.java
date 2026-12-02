@@ -105,7 +105,7 @@ public final class CatalogProvisioningConfig extends ProvisioningConfig {
             }
         }
 
-        String vmName = "jenkins-" + label + "-" + System.currentTimeMillis();
+        String vmName = template.generateVmName(label);
         CatalogManifest manifest = new CatalogManifest(catalogId, catalogVersion, connection, mgrId,
                 vmName, architecture);
         CreateVmRequest request = new CreateVmRequest(vmName, architecture, manifest);

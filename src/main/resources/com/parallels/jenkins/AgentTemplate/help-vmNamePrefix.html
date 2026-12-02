@@ -1,0 +1,15 @@
+<div>
+  Prefix for the names of VMs provisioned from this template. The generated name
+  is <code>&lt;prefix&gt;-&lt;label&gt;-&lt;timestamp&gt;</code>, where the timestamp
+  keeps each name unique (required by the Parallels DevOps Service).
+  <br/><br/>
+  Leave this blank to use the historical default prefix <code>jenkins</code>
+  (producing <code>jenkins-&lt;label&gt;-&lt;timestamp&gt;</code>), which keeps existing
+  configurations unchanged.
+  <br/><br/>
+  <strong>When to set it:</strong> when several Jenkins controllers share the same
+  Parallels DevOps orchestrator or host. Give each controller its own prefix
+  (for example <code>ci-prod</code> or <code>team-a</code>) so that the VMs it
+  creates are immediately distinguishable by name, making ownership, auditing, and
+  cleanup of orphaned VMs straightforward.
+</div>

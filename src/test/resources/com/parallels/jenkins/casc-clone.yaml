@@ -9,6 +9,7 @@ jenkins:
         templates:
           - templateLabel: "test-label"
             vmUser: "test-user"
+            vmNamePrefix: "ci-clone"
             agentWorkspaceDir: "/tmp/test-workspace"
             numExecutors: 2
             vmReadyTimeoutSeconds: 300

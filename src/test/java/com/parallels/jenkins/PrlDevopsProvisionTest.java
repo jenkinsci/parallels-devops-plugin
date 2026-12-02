@@ -45,6 +45,8 @@ class PrlDevopsProvisionTest {
         final String vmId;
         final String ip;
         volatile boolean deleteVmCalled = false;
+        /** Name of the last VM the stub was asked to create (clone or catalog). */
+        volatile String lastCreatedVmName;
 
         StubApiClient(String vmId, String ip) {
             this.vmId = vmId;
@@ -58,6 +60,7 @@ class PrlDevopsProvisionTest {
 
         @Override
         public CloneResponse cloneVm(String sourceVmId, CloneRequest request) throws PrlApiException {
+            this.lastCreatedVmName = request.getCloneName();
             CloneResponse resp = new CloneResponse();
             resp.setId(vmId);
             resp.setStatus("created");
@@ -71,6 +74,7 @@ class PrlDevopsProvisionTest {
 
         @Override
         public CreateVmResponse createVmFromCatalog(CreateVmRequest request) {
+            this.lastCreatedVmName = request.getName();
             CreateVmResponse resp = new CreateVmResponse();
             resp.setId(vmId);
             resp.setName(request.getName());
@@ -221,6 +225,61 @@ class PrlDevopsProvisionTest {
                 cloud.provision(new Cloud.CloudState(Label.get("macos-sonoma"), 1), 3);
 
         assertEquals(3, nodes.size());
+    }
+
+    // -------------------------------------------------------------------------
+    // Tests — generated VM name / vmNamePrefix
+    // -------------------------------------------------------------------------
+
+    @Test
+    void provision_usesDefaultJenkinsPrefix_whenVmNamePrefixUnset(JenkinsRule r) {
+        StubApiClient stub = new StubApiClient("vm-name-default", "10.0.0.2");
+        TestableCloud cloud = buildCloud("PrlNameDefault", stub, 5);
+
+        cloud.provision(new Cloud.CloudState(Label.get("macos-sonoma"), 1), 1);
+
+        assertNotNull(stub.lastCreatedVmName, "A clone request should have been issued");
+        assertTrue(stub.lastCreatedVmName.matches("jenkins-macos-sonoma-\\d+"),
+                "Unset prefix must keep the historical jenkins-<label>-<timestamp> name, got: "
+                        + stub.lastCreatedVmName);
+    }
+
+    @Test
+    void provision_appliesVmNamePrefix_toClonedVmName(JenkinsRule r) {
+        StubApiClient stub = new StubApiClient("vm-name-prefixed", "10.0.0.3");
+        TestableCloud cloud = buildCloud("PrlNamePrefixed", stub, 5);
+        cloud.getTemplates().get(0).setVmNamePrefix("ci-prod");
+
+        cloud.provision(new Cloud.CloudState(Label.get("macos-sonoma"), 1), 1);
+
+        assertNotNull(stub.lastCreatedVmName);
+        assertTrue(stub.lastCreatedVmName.matches("ci-prod-macos-sonoma-\\d+"),
+                "Prefix must replace the 'jenkins' stem in clone mode, got: " + stub.lastCreatedVmName);
+    }
+
+    @Test
+    void provision_appliesVmNamePrefix_toCatalogVmName(JenkinsRule r) {
+        StubApiClient stub = new StubApiClient("vm-cat-prefixed", "10.0.0.4");
+
+        AgentTemplate template = new AgentTemplate("ubuntu-catalog");
+        template.setProvisioningConfig(new CatalogProvisioningConfig("my-catalog"));
+        template.setVmNamePrefix("team-a");
+        template.setVmReadyTimeoutSeconds(10);
+        template.setVmReadyPollIntervalSeconds(1);
+
+        TestableCloud cloud = new TestableCloud("PrlCatalogPrefix", stub);
+        cloud.setServiceUrl("http://localhost:9999");
+        cloud.setCredentialsId("dummy-cred");
+        cloud.setMaxAgents(5);
+        List<AgentTemplate> templates = new ArrayList<>();
+        templates.add(template);
+        cloud.setTemplates(templates);
+
+        cloud.provision(new Cloud.CloudState(Label.get("ubuntu-catalog"), 1), 1);
+
+        assertNotNull(stub.lastCreatedVmName, "A catalog create request should have been issued");
+        assertTrue(stub.lastCreatedVmName.matches("team-a-ubuntu-catalog-\\d+"),
+                "Prefix must replace the 'jenkins' stem in catalog mode, got: " + stub.lastCreatedVmName);
     }
 
     // -------------------------------------------------------------------------

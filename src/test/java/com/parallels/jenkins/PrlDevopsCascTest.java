@@ -39,6 +39,7 @@ class PrlDevopsCascTest {
         AgentTemplate tmpl = cloud.getTemplates().get(0);
         assertEquals("test-label", tmpl.getTemplateLabel());
         assertEquals("test-user", tmpl.getVmUser());
+        assertEquals("ci-clone", tmpl.getVmNamePrefix());
         assertEquals("/tmp/test-workspace", tmpl.getAgentWorkspaceDir());
         assertEquals(1, tmpl.getNumExecutors());
         assertEquals(300, tmpl.getVmReadyTimeoutSeconds());
@@ -68,6 +69,7 @@ class PrlDevopsCascTest {
         AgentTemplate tmpl = cloud.getTemplates().get(0);
         assertEquals("test-label", tmpl.getTemplateLabel());
         assertEquals("test-user", tmpl.getVmUser());
+        assertEquals("", tmpl.getVmNamePrefix(), "Unset vmNamePrefix must default to empty");
         assertEquals("/tmp/test-workspace", tmpl.getAgentWorkspaceDir());
         assertEquals(600, tmpl.getVmReadyTimeoutSeconds());
         assertEquals(15, tmpl.getVmReadyPollIntervalSeconds());
