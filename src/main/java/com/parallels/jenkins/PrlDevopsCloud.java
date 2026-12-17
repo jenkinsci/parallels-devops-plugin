@@ -44,6 +44,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -59,9 +60,50 @@ public class PrlDevopsCloud extends Cloud {
     private boolean useWebSocket = false;
     private List<AgentTemplate> templates = new ArrayList<>();
 
+    /**
+     * Count of VMs that have been dispatched by {@link #provision} but whose
+     * backing {@link PrlDevopsAgent} node has not yet materialised (the clone is
+     * still inside {@link com.parallels.jenkins.api.PrlDevopsApiClient#waitForVmReady},
+     * which can take up to {@code vmReadyTimeoutSeconds}).
+     *
+     * <p>Such VMs are invisible to {@link #countActiveAgents()} because they are
+     * not yet Jenkins nodes. Without tracking them, a burst of build requests
+     * makes the {@code NodeProvisioner} call {@link #provision} repeatedly — every
+     * few seconds — while each wave's VMs are still booting, so each call sees a
+     * stale low active-agent count and keeps dispatching, overshooting
+     * {@code maxAgents} by a wide margin before any VM registers. Counting
+     * in-flight provisions against the cap is what makes {@code maxAgents} hold
+     * under burst load.
+     *
+     * <p>{@code transient volatile} with lazy init (see {@link #inFlight()}): it is
+     * runtime state that must never be serialised into {@code config.xml}, and
+     * XStream deserialisation bypasses both the constructor and field initialisers.
+     */
+    private transient volatile AtomicInteger inFlight;
+
     @DataBoundConstructor
     public PrlDevopsCloud(String name) {
         super(name);
+    }
+
+    /**
+     * Lazily initialises and returns the in-flight provision counter. Double-checked
+     * locking makes this safe regardless of how the instance was created — via the
+     * {@link DataBoundConstructor}, via XStream deserialisation, or via test
+     * subclasses — without relying on a {@code readResolve} hook.
+     */
+    private AtomicInteger inFlight() {
+        AtomicInteger i = inFlight;
+        if (i == null) {
+            synchronized (this) {
+                i = inFlight;
+                if (i == null) {
+                    i = new AtomicInteger(0);
+                    inFlight = i;
+                }
+            }
+        }
+        return i;
     }
 
     public String getServiceUrl() { return serviceUrl; }
@@ -157,7 +199,10 @@ public class PrlDevopsCloud extends Cloud {
             return false;
         }
         // Prevent Jenkins from even scheduling a provisioning cycle when already at cap.
-        return maxAgents <= 0 || countActiveAgents() < maxAgents;
+        // Include in-flight provisions: VMs already dispatched but still booting are
+        // not yet counted by countActiveAgents(), so without them a burst keeps
+        // scheduling cycles past the cap.
+        return maxAgents <= 0 || (countActiveAgents() + inFlight().get()) < maxAgents;
     }
 
     @Override
@@ -175,12 +220,19 @@ public class PrlDevopsCloud extends Cloud {
         }
 
         long activeAgents = countActiveAgents();
-        int budget = maxAgents > 0 ? (int) Math.max(0, maxAgents - activeAgents) : excessWorkload;
+        int inFlightNow = inFlight().get();
+        // Subtract in-flight provisions (dispatched but not yet materialised as nodes)
+        // in addition to active agents, so a burst cannot overshoot the cap while the
+        // first waves of VMs are still booting.
+        int budget = maxAgents > 0
+                ? (int) Math.max(0, maxAgents - activeAgents - inFlightNow)
+                : excessWorkload;
         int toProvision = Math.min(excessWorkload, budget);
 
         if (toProvision <= 0) {
             LOGGER.fine("[PrlDevops] maxAgents cap reached (active=" + activeAgents
-                    + ", max=" + maxAgents + "). Skipping provisioning. Please check the max agents setting in cloud configuration.");
+                    + ", inFlight=" + inFlightNow + ", max=" + maxAgents
+                    + "). Skipping provisioning. Please check the max agents setting in cloud configuration.");
             return Collections.emptyList();
         }
 
@@ -198,13 +250,19 @@ public class PrlDevopsCloud extends Cloud {
         List<NodeProvisioner.PlannedNode> plannedNodes = new ArrayList<>();
         for (int i = 0; i < toProvision; i++) {
             try {
-                plannedNodes.add(template.provision(
+                PrlDevopsPlannedNode planned = template.provision(
                         name,
                         label,
                         apiClient,
                         timeout,
                         pollInterval,
-                        Computer.threadPoolForRemoting));
+                        Computer.threadPoolForRemoting);
+                // Only count a provision that was actually dispatched (the clone/create
+                // call returned). Increment before registering the watcher so the
+                // decrement can never run ahead of the increment.
+                inFlight().incrementAndGet();
+                trackInFlight(planned);
+                plannedNodes.add(planned);
             } catch (PrlApiException e) {
                 LOGGER.log(Level.WARNING,
                         "[PrlDevops] Failed to provision VM for template '"
@@ -212,6 +270,37 @@ public class PrlDevopsCloud extends Cloud {
             }
         }
         return plannedNodes;
+    }
+
+    /**
+     * Decrements the {@link #inFlight} counter once the planned node's future
+     * resolves — whether it materialises into a {@link PrlDevopsAgent} (at which
+     * point {@link #countActiveAgents()} begins counting it) or fails. This hands
+     * the cap accounting off from "in flight" to "active" with at most a momentary
+     * overlap, which is conservative (never under-counts).
+     *
+     * <p>The watcher parks one thread per in-flight VM on
+     * {@link Computer#threadPoolForRemoting} until the VM is ready or the provision
+     * fails. At this plugin's scale (a cap of tens of VMs) that cost is negligible,
+     * and keeping the accounting here avoids threading a completion callback through
+     * the {@link ProvisioningConfig} chain.
+     */
+    private void trackInFlight(NodeProvisioner.PlannedNode planned) {
+        Computer.threadPoolForRemoting.submit(() -> {
+            try {
+                planned.future.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Exception e) {
+                // Provisioning failed; PrlDevopsPlannedNode's own handler logs and
+                // cleans up the VM. Here we only need to release the in-flight slot.
+                LOGGER.log(Level.FINE,
+                        "[PrlDevops] In-flight provision " + planned.displayName
+                                + " did not complete successfully: " + e.getMessage(), e);
+            } finally {
+                inFlight().decrementAndGet();
+            }
+        });
     }
 
     // -------------------------------------------------------------------------

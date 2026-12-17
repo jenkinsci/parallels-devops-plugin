@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -457,5 +458,141 @@ class PrlDevopsProvisionTest {
         assertTrue(stub.deleteVmCalled, "deleteVm() must be called when agent launch fails");
         assertNull(r.jenkins.getNode(agent.getNodeName()),
                 "Node must be removed from Jenkins after launch failure");
+    }
+
+    // -------------------------------------------------------------------------
+    // Tests — maxAgents cap holds across a BURST while prior VMs are still booting
+    //
+    // Regression for the in-flight-provision counting fix. A provisioned VM is not
+    // a Jenkins node (and so is invisible to countActiveAgents()) until it finishes
+    // waitForVmReady. The NodeProvisioner calls provision() repeatedly during a
+    // burst; without counting in-flight provisions, each call sees a stale active
+    // count of 0 and dispatches another full wave, overshooting maxAgents.
+    // -------------------------------------------------------------------------
+
+    /**
+     * A stub whose {@code waitForVmReady} blocks on a latch, so every provisioned VM
+     * stays "in flight" — dispatched but not yet materialised as a Jenkins node — for
+     * the whole test, which is exactly the window countActiveAgents() cannot see.
+     */
+    private static class BlockingStubApiClient extends StubApiClient {
+        final CountDownLatch gate;
+        final AtomicInteger cloneCalls = new AtomicInteger(0);
+
+        BlockingStubApiClient(CountDownLatch gate) {
+            super("vm-blocking", "10.9.9.9");
+            this.gate = gate;
+        }
+
+        @Override
+        public CloneResponse cloneVm(String sourceVmId, CloneRequest request) {
+            CloneResponse resp = new CloneResponse();
+            resp.setId("vm-blocking-" + cloneCalls.incrementAndGet());
+            resp.setStatus("created");
+            return resp;
+        }
+
+        @Override
+        public VmStatusResponse waitForVmReady(String id, String vmUser, Duration timeout, Duration interval)
+                throws PrlApiException {
+            try {
+                gate.await(); // keep the VM in flight until the test releases it
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return getVmStatus(id);
+        }
+    }
+
+    @Test
+    void provision_capHoldsAcrossBurst_whileFirstWaveStillBooting(JenkinsRule r) throws Exception {
+        CountDownLatch gate = new CountDownLatch(1);
+        BlockingStubApiClient stub = new BlockingStubApiClient(gate);
+        TestableCloud cloud = buildCloud("PrlBurstCloud", stub, 2); // maxAgents = 2
+
+        try {
+            // Wave 1: strong demand, nothing provisioned yet → exactly maxAgents dispatched.
+            Collection<NodeProvisioner.PlannedNode> wave1 =
+                    cloud.provision(new Cloud.CloudState(Label.get("macos-sonoma"), 1), 5);
+            assertEquals(2, wave1.size(), "Wave 1 should dispatch exactly maxAgents VMs");
+
+            // Those 2 VMs are now in flight (waitForVmReady is blocked), so they are NOT
+            // Jenkins nodes yet and countActiveAgents() still returns 0.
+            // Wave 2/3: the NodeProvisioner fires again while the first wave is still
+            // booting. Pre-fix, budget = maxAgents - 0 active = 2 again → overshoot.
+            // Post-fix, in-flight fills the cap so the budget is 0.
+            Collection<NodeProvisioner.PlannedNode> wave2 =
+                    cloud.provision(new Cloud.CloudState(Label.get("macos-sonoma"), 1), 5);
+            assertEquals(0, wave2.size(),
+                    "Wave 2 must dispatch nothing while in-flight VMs fill the cap");
+
+            Collection<NodeProvisioner.PlannedNode> wave3 =
+                    cloud.provision(new Cloud.CloudState(Label.get("macos-sonoma"), 1), 5);
+            assertEquals(0, wave3.size(),
+                    "Wave 3 must also dispatch nothing while in-flight VMs fill the cap");
+
+            assertEquals(2, stub.cloneCalls.get(),
+                    "Exactly maxAgents clone calls across the whole burst (not one per wave)");
+
+            // canProvision() must likewise report the cap as full while VMs are in flight,
+            // so Jenkins stops even scheduling provisioning cycles.
+            assertFalse(cloud.canProvision(new Cloud.CloudState(Label.get("macos-sonoma"), 1)),
+                    "canProvision must be false while in-flight VMs fill the cap");
+        } finally {
+            gate.countDown(); // release the booting VMs so their futures resolve and threads exit
+        }
+    }
+
+    @Test
+    void inFlightReleases_whenProvisionFails_soCapDoesNotWedge(JenkinsRule r) throws Exception {
+        // waitForVmReady throws → the planned-node future fails → in-flight must be
+        // released, or a run of failures would permanently wedge the cap shut.
+        StubApiClient stub = new StubApiClient("vm-fail", "0.0.0.0") {
+            private int counter = 0;
+
+            @Override
+            public CloneResponse cloneVm(String sourceVmId, CloneRequest request) {
+                CloneResponse resp = new CloneResponse();
+                resp.setId("vm-fail-" + (++counter));
+                resp.setStatus("created");
+                return resp;
+            }
+
+            @Override
+            public VmStatusResponse waitForVmReady(String id, String vmUser, Duration timeout, Duration interval)
+                    throws PrlApiException {
+                throw new PrlApiTimeoutException(id, timeout);
+            }
+        };
+        TestableCloud cloud = buildCloud("PrlWedgeCloud", stub, 2); // maxAgents = 2
+
+        // Fill the cap with 2 in-flight VMs that will fail to become ready.
+        Collection<NodeProvisioner.PlannedNode> wave1 =
+                cloud.provision(new Cloud.CloudState(Label.get("macos-sonoma"), 1), 2);
+        assertEquals(2, wave1.size());
+
+        // Drain both futures (they fail), then wait for the in-flight watchers to run
+        // their finally-decrement and free the cap again.
+        for (NodeProvisioner.PlannedNode pn : wave1) {
+            try {
+                pn.future.get();
+                fail("Expected the provision future to fail");
+            } catch (ExecutionException ignored) {
+                // expected
+            }
+        }
+        long deadline = System.currentTimeMillis() + 2000;
+        while (!cloud.canProvision(new Cloud.CloudState(Label.get("macos-sonoma"), 1))
+                && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+
+        assertTrue(cloud.canProvision(new Cloud.CloudState(Label.get("macos-sonoma"), 1)),
+                "Cap must free up after in-flight provisions fail — otherwise the cloud wedges shut");
+
+        Collection<NodeProvisioner.PlannedNode> wave2 =
+                cloud.provision(new Cloud.CloudState(Label.get("macos-sonoma"), 1), 2);
+        assertEquals(2, wave2.size(),
+                "After failures released their in-flight slots, a new burst can dispatch again");
     }
 }
