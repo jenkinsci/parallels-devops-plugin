@@ -5,8 +5,12 @@
             <f:textbox />
         </f:entry>
         <f:entry title="VM User" field="vmUser">
-            <f:textbox placeholder="parallels" 
+            <f:textbox placeholder="parallels"
                        description="OS user account on the target VM. Mandatory for macOS VMs (must be a valid user existing on each host)." />
+        </f:entry>
+        <f:entry title="VM Name Prefix" field="vmNamePrefix">
+            <f:textbox placeholder="jenkins"
+                       description="Prefix for generated VM names (default: jenkins). Generated name is prefix-label-timestamp. Set a per-controller value so VMs from different controllers sharing one Parallels DevOps host can be told apart." />
         </f:entry>
         <f:entry title="Agent Workspace Directory" field="agentWorkspaceDir">
             <f:textbox default="/tmp/jenkins-agent"

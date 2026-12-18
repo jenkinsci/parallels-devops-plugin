@@ -103,6 +103,7 @@ At the template level, configure:
 
 - `Template Label`: the Jenkins label that jobs will request
 - `VM User`: OS user account for executing bootstrap commands on the VM
+- `VM Name Prefix`: prefix for generated VM names (default: `jenkins`). The generated name is `<prefix>-<label>-<timestamp>`. Set a per-controller value so VMs from different controllers sharing one Parallels DevOps host can be told apart by name
 - `Agent Workspace Directory`: remote workspace path on the agent VM
 - `Provisioning Mode`: choose how the VM is created (`Clone existing VM` or `Create from catalog`)
 - `VM Ready Timeout (s)`: maximum time to wait for the VM to become usable
@@ -203,6 +204,7 @@ jenkins:
                 templates:
                     - templateLabel: "macos-clone"
                         vmUser: "parallels"
+                        vmNamePrefix: "ci-prod"   # optional; default "jenkins". Generated name: <prefix>-<label>-<timestamp>
                         agentWorkspaceDir: "/tmp/jenkins-agent"
                         vmReadyTimeoutSeconds: 300
                         vmReadyPollIntervalSeconds: 10

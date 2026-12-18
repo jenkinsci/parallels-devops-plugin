@@ -1,0 +1,57 @@
+name: Build HPI
+
+# Builds the plugin and publishes the .hpi as a downloadable workflow artifact,
+# so a build can be grabbed straight from the GitHub Actions run page.
+#
+# This is a fork-local convenience workflow, separate from the upstream `ci.yml`
+# (which only builds on `main`). It runs on every branch except `main` (to avoid
+# duplicating `ci.yml` there) and can also be triggered by hand for any branch.
+
+on:
+  push:
+    branches-ignore:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & package HPI
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Java 21 (Temurin) with Maven cache
+        uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Build, test and package
+        run: mvn --batch-mode --no-transfer-progress clean package
+
+      - name: Extract project version
+        id: version
+        run: |
+          VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
+          echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Upload .hpi plugin artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: parallels-devops-${{ steps.version.outputs.VERSION }}-${{ github.sha }}
+          path: target/*.hpi
+          if-no-files-found: error
+
+      - name: Upload JUnit test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-${{ github.sha }}
+          path: target/surefire-reports/*.xml
+          if-no-files-found: ignore
